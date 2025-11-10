@@ -90,6 +90,7 @@ export class LayoutDocker {
 
     this.layoutObj = null;
     this.eventBus = new EventBus();
+    this.tabHistory = new Map();
   }
 
   close(panelId, force=false) {
@@ -103,13 +104,19 @@ export class LayoutDocker {
     if(panelData.internal?.manualClose && !force) {
       this.eventBus.fireEvent(LAYOUT_EVENTS.CLOSING, panelId);
     } else {
+      const fallbackId = this._getFallbackTabId(panelData);
       this.layoutObj.dockMove(panelData, null, 'remove');
-      // rc-dock is not firing the "active" event after a tab is removed
-      // and another is focussed. here we try get the new active id and
-      // manually fire the active event
-      const newActiveId = this.find(panelData?.parent?.id)?.activeId;
-      if(newActiveId) {
-        this.eventBus.fireEvent(LAYOUT_EVENTS.ACTIVE, newActiveId);
+      this._removeFromHistory(panelId);
+      if(fallbackId) {
+        this.focus(fallbackId);
+      } else {
+        // rc-dock is not firing the "active" event after a tab is removed
+        // and another is focussed. here we try get the new active id and
+        // manually fire the active event
+        const newActiveId = this.find(panelData?.parent?.id)?.activeId;
+        if(newActiveId) {
+          this.eventBus.fireEvent(LAYOUT_EVENTS.ACTIVE, newActiveId);
+        }
       }
     }
   }
@@ -128,6 +135,7 @@ export class LayoutDocker {
 
   focus(panelId) {
     this.layoutObj.updateTab(panelId, null, true);
+    this.eventBus.fireEvent(LAYOUT_EVENTS.ACTIVE, panelId);
   }
 
   //it will navigate to nearest panel/tab
@@ -332,6 +340,75 @@ export class LayoutDocker {
       }
     }
   }
+
+  _isTabUnderParent(tabId, parentId) {
+    const tabData = this.find(tabId);
+    return Boolean(tabData) && tabData.parent?.id === parentId;
+  }
+
+  recordTabActivation(panelId) {
+    const panelData = this.find(panelId);
+    if(!panelData) {
+      return;
+    }
+    const parentId = panelData.parent?.id;
+    if(!parentId) {
+      return;
+    }
+
+    for (const [pid, hist] of this.tabHistory.entries()) {
+      if(pid === parentId) {
+        continue;
+      }
+      const filtered = hist.filter((id)=> id !== panelId && this._isTabUnderParent(id, pid));
+      if(filtered.length) {
+        this.tabHistory.set(pid, filtered);
+      } else {
+        this.tabHistory.delete(pid);
+      }
+    }
+
+    let history = this.tabHistory.get(parentId) ?? [];
+    history = history.filter((id)=> id !== panelId && this._isTabUnderParent(id, parentId));
+    history.push(panelId);
+    this.tabHistory.set(parentId, history);
+  }
+
+  _removeFromHistory(panelId) {
+    for (const [pid, hist] of this.tabHistory.entries()) {
+      const filtered = hist.filter((id)=> id !== panelId && this._isTabUnderParent(id, pid));
+      if(filtered.length) {
+        this.tabHistory.set(pid, filtered);
+      } else {
+        this.tabHistory.delete(pid);
+      }
+    }
+  }
+
+  _getFallbackTabId(panelData) {
+    const parent = panelData?.parent;
+    const parentId = parent?.id;
+    if(!parentId) {
+      return null;
+    }
+
+    let history = this.tabHistory.get(parentId) ?? [];
+    history = history.filter((id)=> id !== panelData.id && this._isTabUnderParent(id, parentId));
+    if(history.length) {
+      return history[history.length - 1];
+    }
+
+    const tabs = parent?.tabs ?? [];
+    const closingIdx = tabs.findIndex((t)=> t.id === panelData.id);
+    if(tabs.length > 1) {
+      if(closingIdx > 0) {
+        return tabs[closingIdx - 1].id;
+      }
+      return tabs[1].id;
+    }
+
+    return null;
+  }
 }
 
 export const LayoutDockerContext = React.createContext(new LayoutDocker(null, null));
@@ -407,6 +484,10 @@ export default function Layout({groups, noContextGroups, getLayoutInstance, layo
 
     layoutDockerObj.eventBus.registerListener(LAYOUT_EVENTS.CONTEXT, (e, id, extraMenus)=>{
       setContextPos([{x: e.clientX, y: e.clientY}, id, extraMenus]);
+    });
+
+    layoutDockerObj.eventBus.registerListener(LAYOUT_EVENTS.ACTIVE, (panelId)=>{
+      layoutDockerObj.recordTabActivation(panelId);
     });
   }, []);
 
